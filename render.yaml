@@ -1,0 +1,65 @@
+services:
+  - type: web
+    name: signalsutra-bot
+    runtime: python
+    plan: free
+    healthCheckPath: /health
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --timeout 120
+    envVars:
+      - key: BRAND_NAME
+        value: "SignalSutra"
+      - key: BRAND_TAGLINE
+        value: "Automated Options Analytics & Signal Desk"
+      - key: FREE_CHANNEL_ID
+        sync: false
+      - key: VIP_CHANNEL_ID
+        sync: false
+      - key: VIP_INVITE_LINK
+        sync: false
+      - key: FREE_INVITE_LINK
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PANEL_KEY
+        sync: false
+      - key: UPI_PAYMENT_ID
+        sync: false
+      - key: UPI_QR_URL
+        sync: false
+      - key: WEEKLY_PRICE
+        value: "₹799 / 7 days"
+      - key: MONTHLY_PRICE
+        value: "₹3,199 / 30 days"
+      - key: STARS_WEEKLY_PRICE
+        value: "600"
+      - key: STARS_MONTHLY_PRICE
+        value: "2400"
+      - key: TRIAL_MIN_SCORE
+        value: "85"
+      - key: SIG_BREAKOUT_BUF_PCT
+        value: "0.0007"
+      - key: SIG_SL_BUF_PCT
+        value: "0.0008"
+      - key: SIG_MIN_ADX
+        value: "20"
+      - key: SIG_MIN_SCORE
+        value: "70"
+      - key: SIG_COOLDOWN_SEC
+        value: "1200"
+      - key: SIG_MAX_PER_SIDE
+        value: "2"
+      - key: SIG_MIN_BUCKETS
+        value: "4"
+      - key: CAPITAL_BASE
+        value: "100000"
+      - key: RISK_PER_TRADE_PCT
+        value: "0.02"
+      - key: NIFTY_LOT_SIZE
+        value: "65"

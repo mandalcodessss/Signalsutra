@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignalSutra — Admin</title>
+<style>
+  :root{--bg:#0b0f19;--card:#141b2a;--card2:#1a2336;--line:#26304a;--txt:#e9eef8;
+        --dim:#8a98b2;--acc:#00d09c;--bad:#ff5c5c;--warn:#ffc75c}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background:var(--bg);color:var(--txt)}
+  header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);
+         flex-wrap:wrap;position:sticky;top:0;background:rgba(11,15,25,.94);z-index:10}
+  header h1{font-size:15.5px;margin:0;font-weight:800}
+  header .sub{color:var(--dim);font-size:12px}
+  .spacer{flex:1}
+  input,button{border-radius:9px;border:1px solid var(--line);background:var(--card2);
+               color:var(--txt);padding:8px 11px;font:inherit}
+  button{cursor:pointer;font-weight:700}
+  button.primary{background:var(--acc);border-color:var(--acc);color:#06110d}
+  main{padding:16px 18px 50px;max-width:1120px;margin:0 auto}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:9px;margin-bottom:14px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 13px}
+  .kpi .n{font-size:21px;font-weight:800}
+  .kpi .l{color:var(--dim);font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;font-weight:700}
+  .kpi.ok .n{color:var(--acc)} .kpi.bad .n{color:var(--bad)}
+  .kpi.warn .n{color:var(--warn)} .kpi.acc .n{color:#7aa7ff}
+  .tabs{display:flex;gap:6px;margin-bottom:12px}
+  .tab{padding:8px 14px;border-radius:9px;font-size:13.5px;font-weight:700;color:var(--dim);
+       cursor:pointer;background:transparent;border:1px solid transparent}
+  .tab.on{color:var(--acc);background:rgba(0,208,156,.1);border-color:rgba(0,208,156,.35)}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+        border-radius:11px;overflow:hidden}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.6px;
+     background:#131a2b;font-weight:700}
+  tr:last-child td{border-bottom:none}
+  .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11.5px;font-weight:700}
+  .badge.approved{background:rgba(0,208,156,.16);color:#00d09c}
+  .badge.trial{background:rgba(79,140,255,.18);color:#7aa7ff}
+  .badge.pending{background:rgba(139,150,181,.16);color:#8a98b2}
+  .badge.expired{background:rgba(255,199,92,.16);color:#ffc75c}
+  .badge.banned{background:rgba(255,92,92,.18);color:#ff5c5c}
+  .acts{display:flex;gap:5px;flex-wrap:wrap}
+  .acts button{padding:4px 8px;font-size:12px;border-radius:7px}
+  .acts .go{color:var(--acc);border-color:#1f5c48}
+  .acts .danger{color:var(--bad);border-color:#5a2a2a}
+  #err{color:var(--bad);margin:8px 0;display:none;background:rgba(255,92,92,.08);
+       border:1px solid rgba(255,92,92,.35);padding:9px 12px;border-radius:10px}
+  .hint{color:var(--dim);font-size:12px;margin:4px 0 12px}
+  .wrap{overflow-x:auto}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+  .hide{display:none!important}
+  .none{color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>⚙️ SignalSutra Admin</h1>
+  <span class="sub">access · bans · payments</span>
+  <div class="spacer"></div>
+  <input id="key" type="password" placeholder="Admin key" style="width:160px">
+  <button class="primary" onclick="load()">Refresh</button>
+</header>
+<main>
+  <div class="hint">Key stays in this browser and is sent as <code>X-Admin-Key</code>.</div>
+  <div id="err"></div>
+  <div class="kpis" id="kpis"></div>
+
+  <div class="tabs">
+    <button class="tab on" data-pane="users">Subscribers</button>
+    <button class="tab" data-pane="proofs">Payment proofs <span id="proofCount"></span></button>
+  </div>
+
+  <section id="pane-users">
+    <div class="wrap"><table>
+      <thead><tr><th>User</th><th>Chat ID</th><th>Status</th><th>Days left</th>
+        <th>Last seen</th><th>Actions</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="none">Enter key and hit Refresh.</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section id="pane-proofs" class="hide">
+    <div class="wrap"><table>
+      <thead><tr><th>#</th><th>Chat ID</th><th>Type</th><th>Ref / UTR</th><th>Status</th>
+        <th>Received</th><th>Actions</th></tr></thead>
+      <tbody id="proofRows"><tr><td colspan="7" class="none">No proofs yet.</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const keyInput = $("key");
+keyInput.value = localStorage.getItem("ss_admin_key") || "";
+keyInput.addEventListener("change", () => localStorage.setItem("ss_admin_key", keyInput.value.trim()));
+keyInput.addEventListener("keydown", e => { if (e.key === "Enter") load(); });
+
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+  t.classList.add('on');
+  ['users','proofs'].forEach(k => $('pane-'+k).classList.toggle('hide', k !== t.dataset.pane));
+  if (t.dataset.pane === 'proofs') loadProofs();
+});
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const when = ts => ts ? new Date(ts*1000).toLocaleString() : "—";
+
+async function api(path, opts = {}) {
+  const key = keyInput.value.trim();
+  localStorage.setItem("ss_admin_key", key);
+  const res = await fetch(path, { ...opts,
+    headers: { "X-Admin-Key": key, "Content-Type": "application/json", ...(opts.headers || {}) } });
+  if (res.status === 401) throw new Error("Unauthorized — check the admin key.");
+  if (!res.ok) throw new Error("Request failed (" + res.status + ")");
+  return res.json();
+}
+const showErr = e => { const el = $("err"); el.textContent = e.message; el.style.display = "block"; };
+const kpi = (l, v, c) => `<div class="kpi ${c||''}"><div class="n">${esc(v)}</div><div class="l">${esc(l)}</div></div>`;
+
+async function load() {
+  $("err").style.display = "none";
+  try {
+    const data = await api("/api/admin/users");
+    const s = data.summary || {};
+    $("kpis").innerHTML =
+      kpi("Total", s.total) + kpi("Approved", s.approved, "ok") + kpi("Trial", s.trial, "acc") +
+      kpi("Pending", s.pending) + kpi("Expired", s.expired, "warn") +
+      kpi("Banned", s.banned, "bad") + kpi("Proofs", s.pending_proofs ?? 0, s.pending_proofs ? "warn" : "") +
+      kpi("Signals today", s.signals_today, "acc");
+    $("proofCount").textContent = s.pending_proofs ? `(${s.pending_proofs})` : "";
+
+    $("rows").innerHTML = (data.users || []).map(u => {
+      const eff = u.effective_status || u.status;
+      const acts = [];
+      const btn = (label, action, days, cls) =>
+        `<button class="${cls||''}" onclick="act('${esc(u.chat_id)}','${action}',${days})">${label}</button>`;
+      if (eff !== "trial") acts.push(btn("Trial", "trial", 0));
+      acts.push(btn("+7d", "approve", 7, "go"));
+      if (eff !== "approved") acts.push(btn("+30d", "approve", 30, "go"));
+      if (eff !== "banned") acts.push(btn("Ban", "ban", 0, "danger"));
+      else acts.push(btn("Unban", "unban", 0, "go"));
+      if (eff === "approved") acts.push(btn("Revoke", "revoke", 0, "danger"));
+      acts.push(btn("Delete", "delete", 0, "danger"));
+      return `<tr>
+        <td>${esc(u.first_name || u.username || "—")}</td>
+        <td><code>${esc(u.chat_id)}</code></td>
+        <td><span class="badge ${esc(eff)}">${esc(eff)}</span></td>
+        <td>${u.days_left || "—"}</td>
+        <td>${esc(when(u.last_seen))}</td>
+        <td><div class="acts">${acts.join("")}</div></td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="none">No users yet.</td></tr>`;
+  } catch (e) { showErr(e); }
+}
+
+async function loadProofs() {
+  try {
+    const d = await api("/api/admin/payment-requests");
+    $("proofRows").innerHTML = (d.requests || []).map(r => `<tr>
+      <td>#${r.id}</td><td><code>${esc(r.chat_id)}</code></td>
+      <td>${esc(r.kind)}</td><td><code>${esc(r.text || "—")}</code></td>
+      <td><span class="badge ${r.status === 'approved' ? 'approved' : (r.status === 'rejected' ? 'banned' : 'pending')}">${esc(r.status)}</span></td>
+      <td>${esc(when(r.created_at))}</td>
+      <td>${r.status === "pending" ? `<div class="acts">
+        <button class="go" onclick="proof(${r.id},'approve',7)">Approve 7d</button>
+        <button class="go" onclick="proof(${r.id},'approve',30)">Approve 30d</button>
+        <button class="danger" onclick="proof(${r.id},'reject',0)">Reject</button></div>`
+        : `<span class="none">${esc(r.status)}</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="7" class="none">No proofs yet.</td></tr>`;
+  } catch (e) { showErr(e); }
+}
+
+async function act(chatId, action, days) {
+  if (action === "delete" && !confirm("Delete " + chatId + " permanently?")) return;
+  if (action === "ban" && !confirm("Ban " + chatId + "?")) return;
+  if (action === "revoke" && !confirm("Revoke access for " + chatId + "?")) return;
+  try {
+    await api("/api/admin/user-action", { method:"POST", body: JSON.stringify({ chat_id: chatId, action, days }) });
+    await load();
+  } catch (e) { alert(e.message); }
+}
+
+async function proof(id, action, days) {
+  try {
+    await api("/api/admin/proof-action", { method:"POST", body: JSON.stringify({ id, action, days }) });
+    await loadProofs(); await load();
+  } catch (e) { alert(e.message); }
+}
+
+if (keyInput.value) load();
+</script>
+</body>
+</html>
