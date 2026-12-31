@@ -1392,11 +1392,24 @@ def admin_diag():
 
     # ---- env ----
     missing = [k for k in _REQ_ENV if not env(k)]
+    qr_path = payments.find_local_qr()
+    qr_rel = os.path.relpath(qr_path, BASE_DIR) if qr_path else None
     out["env"] = {"missing": missing,
                   "channels": {"free": bool(FREE_CHANNEL_ID), "vip": bool(VIP_CHANNEL_ID)},
-                  "upi": {"id": bool(env("UPI_PAYMENT_ID")), "qr": bool(env("UPI_QR_URL"))}}
+                  "upi": {"id": bool(env("UPI_PAYMENT_ID")),
+                          "qr_url": env("UPI_QR_URL") or "",
+                          "qr_file": qr_rel,
+                          "qr_kb": round(os.path.getsize(qr_path) / 1024.0, 1) if qr_path else None,
+                          "qr_mode": ("upload" if qr_path else
+                                      ("url" if env("UPI_QR_URL", "").startswith("http") else "text-only"))}}
     if missing:
         hints.append(f"❌ Env missing: {', '.join(missing)} — Render me add karo, warna bot kaam nahi karega.")
+    if not env("UPI_PAYMENT_ID"):
+        hints.append("❌ UPI_PAYMENT_ID khaali hai — iske bina plan menu me QR photo kabhi nahi jayegi "
+                     "(code me shart: QR + UPI ID dono chahiye). Render env me apna UPI id daalo.")
+    elif not qr_path and not env("UPI_QR_URL", "").startswith("http"):
+        hints.append("❌ UPI QR image nahi mili — `public/qr.png` ya `qr/upi_qr.jpg` upload karo "
+                     "(ya UPI_QR_URL me koi direct https link daalo).")
 
     # ---- clock / session ----
     out["clock"] = {"now_ist": ist.strftime("%H:%M:%S"), "day": day,
@@ -1540,6 +1553,22 @@ def admin_diag():
     if not hints:
         hints.append("✅ Sab theek lag raha hai — signal na aana sirf setup ki kami hai, bug nahi.")
     return jsonify(out)
+
+
+@app.route("/qr/<path:filename>")
+def upi_qr_file(filename):
+    """Direct file access: /qr/upi_qr.jpg works too (images only).
+
+    Handy when you'd rather point UPI_QR_URL at the real file path than at the
+    /qr.png alias. Only image extensions are served, never source files.
+    """
+    if not filename.lower().endswith(_IMAGE_EXT):
+        return Response("Only image files are served here.\n", mimetype="text/plain"), 404
+    for folder in (os.path.join(BASE_DIR, "qr"), os.path.join(BASE_DIR, "public"), BASE_DIR):
+        if os.path.isfile(os.path.join(folder, filename)):
+            return send_from_directory(folder, filename, max_age=3600)
+    return Response(
+        "Image not found. Uploaded it to public/ or qr/ ?\n", mimetype="text/plain"), 404
 
 
 @app.route("/api/admin/users")
