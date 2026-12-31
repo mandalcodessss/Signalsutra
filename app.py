@@ -23,11 +23,11 @@ import math
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 import news_desk
 import report_card
@@ -1310,6 +1310,236 @@ def root_redirect():
 @app.route("/admin")
 def admin_page():
     return send_from_directory(os.path.join(BASE_DIR, "public"), "admin.html")
+
+_QR_CANDIDATES = ("qr.png", "qr.jpg", "qr.jpeg", "upi-qr.png", "upi-qr.jpg",
+                  "upi_qr.png", "upi_qr.jpg")
+_IMAGE_EXT = (".png", ".jpg", ".jpeg")
+
+
+def _find_qr():
+    """Locate the UPI QR inside the repo: public/ first, then qr/, then root.
+
+    Whatever the filename, the file only has to be an image in one of those
+    folders — `/qr.png` always serves it.
+    """
+    folders = [os.path.join(BASE_DIR, d) for d in ("public", "qr")] + [BASE_DIR]
+    for folder in folders:                      # 1. preferred names
+        for name in _QR_CANDIDATES:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path
+    for folder in folders:                      # 2. any image in those folders
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            if name.lower().endswith(_IMAGE_EXT) and os.path.isfile(path):
+                return path
+    return None
+
+
+@app.route("/qr.png")
+@app.route("/qr")
+def upi_qr():
+    """Serve the UPI QR from the repo.
+
+    Set `UPI_QR_URL=/qr.png` and put the image anywhere the finder looks
+    (`public/`, `qr/`, or the repo root). Telegram fetches it from this app,
+    so a **private** GitHub repo works and nothing is hosted elsewhere.
+    """
+    path = _find_qr()
+    if not path:
+        return Response(
+            "No QR image found. Add your UPI QR as public/qr.png (or qr/qr.png)\n",
+            mimetype="text/plain"), 404
+    return send_file(path, max_age=3600)
+
+
+_REQ_ENV = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_WEBHOOK_SECRET",
+            "DATABASE_URL", "ADMIN_PANEL_KEY")
+
+
+def _sample_sig(day):
+    """A fake but well-formed signal used by ?send_test=1."""
+    spot = 25000.0
+    lots, max_risk, lot_size = engine.suggest_lots(spot, spot - 20.0)
+    return {"day": day, "bar_ts": int(time.time()), "strike": int(round(spot / 50.0) * 50),
+            "cp": "CE", "entry_spot": spot, "sl_level": spot - 20.0, "score": 88,
+            "adx": 27.0, "rsi": 61.0, "buckets": 5,
+            "suggested_lots": (lots, max_risk, lot_size),
+            "text": "SAMPLE ALERT (diagnostic)\nNIFTY 25000 CE\nBuy above 25,020 · SL 25,000"}
+
+
+@app.route("/api/admin/diag")
+def admin_diag():
+    """One-call health check: why am I not getting signals?
+
+    GET /api/admin/diag?key=ADMIN_KEY            -> JSON report
+    GET /api/admin/diag?key=ADMIN_KEY&send_test=1 -> also DMs you a sample signal
+    """
+    denied = require_admin()
+    if denied:
+        return denied
+
+    now = time.time()
+    ist = datetime.now(IST)
+    day = ist.strftime("%Y-%m-%d")
+    tsec = ist.hour * 3600 + ist.minute * 60 + ist.second
+    weekday = ist.weekday() < 5
+    in_session = weekday and 33300 <= tsec <= 55800
+    hints = []
+    out = {"checked_at": ist.strftime("%Y-%m-%d %H:%M:%S IST"), "verdict": hints}
+
+    # ---- env ----
+    missing = [k for k in _REQ_ENV if not env(k)]
+    out["env"] = {"missing": missing,
+                  "channels": {"free": bool(FREE_CHANNEL_ID), "vip": bool(VIP_CHANNEL_ID)},
+                  "upi": {"id": bool(env("UPI_PAYMENT_ID")), "qr": bool(env("UPI_QR_URL"))}}
+    if missing:
+        hints.append(f"❌ Env missing: {', '.join(missing)} — Render me add karo, warna bot kaam nahi karega.")
+
+    # ---- clock / session ----
+    out["clock"] = {"now_ist": ist.strftime("%H:%M:%S"), "day": day,
+                    "weekday": ist.strftime("%A"), "market_day": bool(weekday),
+                    "in_session": bool(in_session),
+                    "signal_window": "09:30-15:10 IST (entries)",
+                    "news_window": "09:15-15:30 IST, every 3h"}
+    if not weekday:
+        hints.append("ℹ️ Aaj weekend hai — signals sirf Mon-Fri aate hain.")
+    elif not in_session:
+        hints.append(f"ℹ️ Market session ke bahar ({ist:%H:%M} IST). Signals 09:30-15:10 IST me hi bante hain.")
+
+    # ---- database ----
+    try:
+        rows = db("SELECT status, COUNT(*) FROM bot_users GROUP BY status", fetch="all") or []
+        counts = {r[0]: int(r[1]) for r in rows}
+        me = get_user(str(TELEGRAM_CHAT_ID)) if TELEGRAM_CHAT_ID else None
+        out["database"] = {
+            "ok": True, "users": counts,
+            "admin_chat_id": TELEGRAM_CHAT_ID,
+            # row order: chat_id, username, first_name, status, paid_until, free_used, ...
+            "your_account": ({"status": me[3], "paid_until": me[4],
+                              "days_left": (round((me[4] - now) / 86400.0, 1)
+                                            if (me[4] or 0) > 0 else None)}
+                             if me else "not registered — bot ko /start bhejo"),
+            "signals_today": int((db("SELECT COUNT(*) FROM orb_signals WHERE day=?", (day,),
+                                     fetch="one") or [0])[0]),
+            "last_scan": (db("SELECT attempted FROM orb_scan WHERE day=?", (day,),
+                             fetch="one") or [None])[0],
+        }
+        st = out["database"]["your_account"]
+        if isinstance(st, dict):
+            if st["status"] == "approved" and (st["paid_until"] or 0) > now:
+                pass
+            elif st["status"] == "trial":
+                hints.append("ℹ️ Tum trial pe ho — sirf 1 signal milega, aur wo bhi score "
+                             f"≥ {payments.trial_min_score()} pe. Poora access: /admin se apne aap ko Approve karo.")
+            else:
+                hints.append(f"❌ Tumhara account status = {st['status']} — isliye tumhe signal nahi mil raha. "
+                             "/admin kholo → apni row → Approve 30d.")
+        if counts.get("approved", 0) == 0:
+            hints.append("❌ Ek bhi approved user nahi hai — signals kisi ko bhi nahi ja rahe. /admin se approve karo.")
+        last_scan = out["database"]["last_scan"]
+        if in_session and (not last_scan or now - float(last_scan) > 900):
+            mins = "kabhi nahi" if not last_scan else f"{int((now - float(last_scan)) / 60)} min pehle"
+            hints.append(f"❌ Aaj koi cron scan nahi chala (last: {mins}). cron-job.org set karo: "
+                         "*/5 9-15 * * 1-5, Asia/Kolkata → /api/orb-history")
+    except Exception as exc:
+        out["database"] = {"ok": False, "error": str(exc)[:300]}
+        hints.append(f"❌ Database error: {str(exc)[:120]} — DATABASE_URL check karo (sslmode=require).")
+
+    # ---- feed + engine ----
+    try:
+        cd = tools.get_candles("^NSEI", "5d", "5m", engine.INDICATOR_REQUESTS)
+        bars = cd.get("candles") or []
+        last = bars[-1]
+        real_ts = last["time"] - 19800            # feed uses shifted (IST-as-UTC) epochs
+        age_min = round((now - real_ts) / 60.0, 1)
+        out["feed"] = {"ok": True, "bars": len(bars),
+                       "last_bar_ist": datetime.fromtimestamp(last["time"], timezone.utc
+                                                              ).strftime("%Y-%m-%d %H:%M"),
+                       "last_price": last["close"], "age_min": age_min}
+        if age_min > 20 and in_session:
+            hints.append(f"❌ Feed purana hai (last bar {age_min} min pehle) — yfinance atak gaya ho sakta hai.")
+
+        start = shifted_midnight(day)
+        t_start = start
+        opening = [next((b for b in bars if b["time"] == t_start + off), None)
+                   for off in (33300, 33600, 33900)]
+        adx_vals = [p for p in ((cd.get("indicators") or {}).get("ADX") or {}).get("ADX", [])]
+        atr_vals = (cd.get("indicators") or {}).get("ATR") or []
+        eng = {}
+        if all(opening):
+            or_high = max(b["high"] for b in opening)
+            or_low = min(b["low"] for b in opening)
+            eng["opening_range"] = {"high": round(or_high, 2), "low": round(or_low, 2),
+                                    "width": round(or_high - or_low, 2),
+                                    "bull_trigger": round(or_high * (1 + engine.BREAKOUT_BUF_PCT), 2),
+                                    "bear_trigger": round(or_low * (1 - engine.BREAKOUT_BUF_PCT), 2)}
+            atr_ref = next((a["value"] for a in atr_vals if a["value"]), None)
+            if atr_ref:
+                eng["or_vs_atr"] = {"or_width": round(or_high - or_low, 2),
+                                    "atr": round(atr_ref, 2),
+                                    "allowed": [round(engine.OR_ATR_MIN * atr_ref, 2),
+                                                round(engine.OR_ATR_MAX * atr_ref, 2)]}
+        rva = eng.get("or_vs_atr")
+        if rva:
+            lo, hi = rva["allowed"]
+            if not (lo <= rva["or_width"] <= hi):
+                hints.append(f"❌ Opening range bahut {'tight' if rva['or_width'] < lo else 'wide'} hai "
+                             f"({rva['or_width']} pts vs ATR {rva['atr']}; allowed {lo}-{hi}). "
+                             "Engine fakeout se bachne ke liye aaj entry nahi lega — ye by design hai. "
+                             "Chaho to SIG_OR_ATR_MIN / SIG_OR_ATR_MAX ko 0.2 / 3.0 karo.")
+        if adx_vals:
+            eng["adx_last"] = round(adx_vals[-1]["value"], 1)
+            eng["adx_min_required"] = engine.MIN_ADX
+            if eng["adx_last"] < engine.MIN_ADX:
+                hints.append(f"ℹ️ ADX {eng['adx_last']} < {engine.MIN_ADX} — trend kamzor hai, engine jaan-boojh ke chup hai.")
+        eng["thresholds"] = {"min_score": engine.MIN_SCORE, "min_buckets": engine.MIN_BUCKETS,
+                             "max_per_side": engine.MAX_PER_SIDE_PER_DAY,
+                             "cooldown_min": engine.COOLDOWN_SEC // 60}
+        resolved, sigs = engine.scan_nifty_signals(cd, day, start, int(now) + 19800, day)
+        eng["would_fire_now"] = len(sigs)
+        out["engine"] = eng
+        if in_session and not sigs:
+            hints.append("ℹ️ Abhi koi setup qualify nahi hua — ye normal hai (engine sirf A+ "
+                         "breakout leta hai). Din me 0 signal aana galat nahi hai.")
+    except Exception as exc:
+        out["feed"] = {"ok": False, "error": str(exc)[:300]}
+        hints.append(f"❌ Candle feed fail: {str(exc)[:120]}")
+
+    # ---- publication trail ----
+    try:
+        out["published"] = {
+            "signals_today": [{"bar_ts": r[0], "cp": r[1], "strike": r[2], "score": r[3]}
+                              for r in (db("SELECT bar_ts, cp, strike, score FROM orb_signals "
+                                           "WHERE day=? ORDER BY bar_ts DESC LIMIT 3", (day,),
+                                           fetch="all") or [])],
+            "news_today": int((db("SELECT COUNT(*) FROM news_notified WHERE day=?", (day,),
+                                  fetch="one") or [0])[0]),
+            "morning_sent": bool(db("SELECT 1 FROM morning_sent WHERE day=?", (day,), fetch="one")),
+            "eod_sent": bool(db("SELECT 1 FROM eod_sent WHERE day=?", (day,), fetch="one")),
+        }
+    except Exception as exc:
+        out["published"] = {"error": str(exc)[:200]}
+
+    # ---- optional live delivery test ----
+    if request.args.get("send_test") == "1":
+        try:
+            sig = _sample_sig(day)
+            text, markup = signal_alert_parts(sig)
+            ok = bool((tg("sendMessage", {"chat_id": TELEGRAM_CHAT_ID, "text": text,
+                                          "parse_mode": "HTML", "reply_markup": markup,
+                                          "disable_web_page_preview": True}) or {}).get("ok"))
+            out["send_test"] = {"sent": ok, "to": TELEGRAM_CHAT_ID}
+            hints.append("✅ Test signal bhej diya — Telegram me dikha? Nahi to TELEGRAM_CHAT_ID galat hai."
+                         if ok else "❌ Test signal fail — token/chat id check karo.")
+        except Exception as exc:
+            out["send_test"] = {"sent": False, "error": str(exc)[:200]}
+
+    if not hints:
+        hints.append("✅ Sab theek lag raha hai — signal na aana sirf setup ki kami hai, bug nahi.")
+    return jsonify(out)
 
 
 @app.route("/api/admin/users")
