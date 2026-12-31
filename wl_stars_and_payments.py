@@ -37,6 +37,25 @@ def trial_min_score():
         return 85
 
 
+def resolve_qr_url():
+    """Absolute, publicly reachable URL for the UPI QR image.
+
+    Accepts either a full link (imgur etc.) or a repo path such as "/qr.png" —
+    relative paths are turned absolute using this app's own public address, so
+    the QR can live in `public/` of a *private* repo.
+    """
+    raw = os.getenv("UPI_QR_URL", "").strip()
+    if not raw:
+        return ""
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+    base = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL")
+            or os.getenv("WEBSITE_URL") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return f"{base}/{raw.lstrip('/')}"
+
+
 def send_plan_menu(tg_api, chat_id, ustatus="pending"):
     """Send subscription plans with Telegram Stars checkout buttons + optional UPI QR.
 
@@ -46,7 +65,7 @@ def send_plan_menu(tg_api, chat_id, ustatus="pending"):
     """
     plans = plan_config()
     upi_id = os.getenv("UPI_PAYMENT_ID", "").strip()
-    qr_url = os.getenv("UPI_QR_URL", "").strip()
+    qr_url = resolve_qr_url()
     brand = os.getenv("BRAND_NAME", "Nifty Signal Bot").strip()
 
     header = (
