@@ -7,7 +7,10 @@ Plug into any Flask Telegram webhook handler:
     - On update["message"]["successful_payment"] -> handle_successful_payment(...)
 """
 import html as _html
+import json
 import os
+
+import requests
 import time
 
 
@@ -56,6 +59,56 @@ def resolve_qr_url():
     return f"{base}/{raw.lstrip('/')}"
 
 
+_QR_NAMES = ("qr.png", "qr.jpg", "qr.jpeg", "upi-qr.png", "upi-qr.jpg",
+             "upi_qr.png", "upi_qr.jpg")
+_IMG_EXT = (".png", ".jpg", ".jpeg")
+
+
+def find_local_qr():
+    """Locate the QR image on disk: public/, then qr/, then the repo root."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    folders = [os.path.join(base, "public"), os.path.join(base, "qr"), base]
+    for folder in folders:                                  # preferred names first
+        for name in _QR_NAMES:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path
+    for folder in folders:                                  # then any image
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            if name.lower().endswith(_IMG_EXT) and os.path.isfile(path):
+                return path
+    return None
+
+
+def send_qr_upload(chat_id, caption, keyboard, timeout=25):
+    """Upload the QR bytes straight to Telegram.
+
+    Far more reliable than handing Telegram a URL: no cold-start timeout on
+    Render's free tier, no 404 if the route/file changed, no public hosting.
+    Returns the Telegram response dict, or None when it can't even try.
+    """
+    path = find_local_qr()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not path or not token:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        res = requests.post(
+            f"https://api.telegram.org/bot{token}/sendPhoto",
+            data={"chat_id": str(chat_id), "caption": caption, "parse_mode": "HTML",
+                  "reply_markup": json.dumps(keyboard)},
+            files={"photo": (os.path.basename(path), blob)},
+            timeout=timeout,
+        )
+        return res.json()
+    except Exception:
+        return None
+
+
 def send_plan_menu(tg_api, chat_id, ustatus="pending"):
     """Send subscription plans with Telegram Stars checkout buttons + optional UPI QR.
 
@@ -95,17 +148,23 @@ def send_plan_menu(tg_api, chat_id, ustatus="pending"):
             [{"text": f"⭐ Monthly — {plans['monthly']['stars']} Stars", "callback_data": "plan:stars:30"}],
         ]
     }
-    if qr_url and upi_id:
-        res = tg_api("sendPhoto", {
-            "chat_id": chat_id,
-            "photo": qr_url,
-            "caption": text,
-            "parse_mode": "HTML",
-            "reply_markup": keyboard,
-        })
+    if upi_id:
+        # 1) upload the actual bytes (best: works even if the URL/route is off)
+        res = send_qr_upload(chat_id, text, keyboard)
         if isinstance(res, dict) and res.get("ok"):
             return res
-        # bad/expired QR URL -> fall through to the text menu
+        # 2) fall back to letting Telegram fetch the URL
+        if qr_url:
+            res = tg_api("sendPhoto", {
+                "chat_id": chat_id,
+                "photo": qr_url,
+                "caption": text,
+                "parse_mode": "HTML",
+                "reply_markup": keyboard,
+            })
+            if isinstance(res, dict) and res.get("ok"):
+                return res
+        # 3) neither worked -> plain text menu (still usable)
     return tg_api("sendMessage", {
         "chat_id": chat_id,
         "text": text,
